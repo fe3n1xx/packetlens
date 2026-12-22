@@ -54,7 +54,9 @@ CMakeUserPresets.json
 # External projects
 *-prefix/
 
+# Build directories
 build/
+build-deb/
 out/
 cmake-build-*/
 .vs/

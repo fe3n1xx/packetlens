@@ -26,6 +26,37 @@ The current version is `0.3.0`.
 
 Live capture requires root privileges or `CAP_NET_RAW`.
 
+## Install
+
+Build and install the Debian package on Ubuntu or Debian:
+
+```sh
+sudo apt update
+sudo apt install -y cmake g++ dpkg-dev git
+
+git clone --recurse-submodules https://github.com/ktrubilo9/packetlens.git
+cd packetlens
+
+cmake -S . -B build-deb \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTING=OFF
+
+cmake --build build-deb --parallel
+cd build-deb
+cpack -G DEB
+
+sudo apt install ./packetlens_*.deb
+```
+
+Verify the installation:
+
+```sh
+packetlens --version
+man packetlens
+```
+
+Live packet capture requires root privileges or `CAP_NET_RAW`.
+
 ## Build
 
 ```sh
@@ -67,8 +98,8 @@ Output:
 Each line shows the UTC timestamp to microsecond precision, source and destination
 IPv4 addresses and ports, protocol, and UDP payload length in bytes.
 
-A TCP line shows the flags in square brackets: `F` FIN, `S` SYN, `R` RST, `P` PSH, `.` ACK
-and `U` URG, or `[none]`:
+A TCP line shows the flags in square brackets: `F` FIN, `S` SYN, `R` RST, `P` PSH,
+`.` ACK, and `U` URG, or `[none]`:
 
 ```text
 22:13:20.000000 IP 192.0.2.1.49153 > 198.51.100.2.443: TCP, flags [S.], seq 1, ack 2

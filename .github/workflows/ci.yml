@@ -14,10 +14,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  debian-package:
+    name: Ubuntu / Debian package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-deb \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF
+
+      - name: Build
+        run: cmake --build build-deb --parallel 2
+
+      - name: Create Debian package
+        working-directory: build-deb
+        run: cpack -G DEB
+
+      - name: Check package contents
+        working-directory: build-deb
+        run: |
+          dpkg-deb -c packetlens_*.deb
+          ! dpkg-deb -c packetlens_*.deb | grep -Ei 'fmt|catch2'
+
+      - name: Install Debian package
+        working-directory: build-deb
+        run: sudo apt-get install -y ./packetlens_*.deb
+
+      - name: Verify installation
+        run: |
+          packetlens --version
+          man --warnings -l build-deb/packetlens.1
+          dpkg -L packetlens
+
   build-and-test:
     name: Ubuntu / ${{ matrix.name }} / ASan + UBSan
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +73,7 @@ jobs:
             cxx: g++
           - name: Clang
             cxx: clang++
+
     env:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
@@ -57,6 +105,7 @@ jobs:
     name: Ubuntu / Clang / libFuzzer
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+
     env:
       UBSAN_OPTIONS: print_stacktrace=1
 
