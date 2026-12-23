@@ -126,7 +126,7 @@ void SocketSource::open() {
             "bind"
         );
     }
-    // added
+    // Packets from other interfaces, such as tun, do not start with an Ethernet header.
     sockaddr_ll bound_address{};
     socklen_t bound_length = sizeof(bound_address);
     if (getsockname(

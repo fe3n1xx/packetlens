@@ -47,6 +47,7 @@ namespace packetlens {
         /**
          * @throws std::logic_error if already open
          * @throws std::system_error if socket creation, binding, or configuration fails
+         * @throws std::runtime_error if the interface is not an Ethernet or loopback interface
          */
         void open() override;
 
