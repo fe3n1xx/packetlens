@@ -110,7 +110,8 @@ bool PcapSource::receive(RawFrame& frame) {
         if (fraction >= (microseconds ? 1000000u : 1000000000u)) {
             fail("invalid PCAP timestamp fraction");
         }
-        if (captured_length > snaplen_ || captured_length > original_length) {
+        if (captured_length > original_length ||
+            (snaplen_ != 0 && captured_length > snaplen_)) {
             fail("invalid PCAP captured length");
         }
         if (captured_length > MAX_CAPTURED_LENGTH) {
@@ -176,10 +177,8 @@ void PcapSource::open() {
                 "." + std::to_string(minor));
         }
 
+        // A zero snaplen means the capture records no snapshot limit.
         snaplen_ = read_u32(header, 16);
-        if (snaplen_ == 0) {
-            fail("invalid PCAP snaplen: 0");
-        }
 
         const auto linktype = read_u32(header, 20) & LINKTYPE_MASK;
         if (linktype != LINKTYPE_ETHERNET) {

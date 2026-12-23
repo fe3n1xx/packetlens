@@ -216,11 +216,33 @@ TEST_CASE("PCAP timestamps support seconds beyond signed 32-bit range", "[pcap]"
           std::chrono::seconds{4294967295LL} + std::chrono::nanoseconds{999999999});
 }
 
-TEST_CASE("PCAP rejects unsupported versions and zero snaplen", "[pcap]") {
+TEST_CASE("PCAP accepts zero snaplen as no snapshot limit", "[pcap]") {
+    auto bytes = file_header(true, false, 0);
+    record(bytes, {0xde, 0xad, 0xbe, 0xef}, true, 1, 0, 4);
+    record(bytes, {0x42}, true, 2, 0, 1);
+    TempPcap file(bytes);
+    PcapSource source(file.path);
+    source.open();
+    RawFrame frame;
+    REQUIRE(source.receive(frame));
+    CHECK(frame.data == Bytes{0xde, 0xad, 0xbe, 0xef});
+    CHECK(frame.original_length == 4);
+    REQUIRE(source.receive(frame));
+    CHECK(frame.data == Bytes{0x42});
+    CHECK_FALSE(source.receive(frame));
+}
+
+TEST_CASE("PCAP refuses a packet above 65536 bytes even with zero snaplen", "[pcap]") {
+    auto bytes = file_header(true, false, 0);
+    const Bytes payload(65537, 0xa5);
+    record(bytes, payload, true, 1, 0, 65537);
+    expect_bad_record(bytes);
+}
+
+TEST_CASE("PCAP rejects unsupported versions", "[pcap]") {
     auto bytes = file_header();
     SECTION("old version") { bytes[6] = 3; }
     SECTION("unknown minor version") { bytes[6] = 5; }
-    SECTION("zero snaplen") { bytes = file_header(true, false, 0); }
     TempPcap file(bytes);
     PcapSource source(file.path);
     CHECK_THROWS_AS(source.open(), std::runtime_error);
