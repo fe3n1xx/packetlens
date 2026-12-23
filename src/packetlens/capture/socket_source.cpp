@@ -12,6 +12,7 @@
 #include <utility>
 #include <poll.h>
 #include <sys/uio.h>
+#include <net/if_arp.h>
 
 using packetlens::SocketSource;
 
@@ -125,6 +126,29 @@ void SocketSource::open() {
             "bind"
         );
     }
+    // Packets from other interfaces, such as tun, do not start with an Ethernet header.
+    sockaddr_ll bound_address{};
+    socklen_t bound_length = sizeof(bound_address);
+    if (getsockname(
+        fd_,
+        reinterpret_cast<sockaddr*>(&bound_address),
+        &bound_length
+    ) == -1) {
+        const int error = errno;
+        close();
+
+        throw std::system_error(
+            error,
+            std::system_category(),
+            "getsockname"
+        );
+    }
+
+    if (bound_address.sll_hatype != ARPHRD_ETHER
+        && bound_address.sll_hatype != ARPHRD_LOOPBACK) {
+        close();
+        throw std::runtime_error(interface_ + ": not an Ethernet interface");
+    }
 
     packet_mreq mr{};
     mr.mr_ifindex = static_cast<int>(ifindex);
@@ -135,11 +159,12 @@ void SocketSource::open() {
         close();
         throw std::system_error(
             error,
-            std::system_category(), 
+            std::system_category(),
             "setsockopt PROMISC"
         );
     }
 }
+
 
 bool SocketSource::wait_for_packet() const {
     // poll ignores a negative file descriptor, so this also works without stop_fd_.
