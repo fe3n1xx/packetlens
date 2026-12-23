@@ -17,6 +17,8 @@
 #include <vector>
 #include <poll.h>
 #include <sys/uio.h>
+#include <net/if_arp.h>
+
 
 using packetlens::RawFrame;
 using packetlens::SocketSource;
@@ -27,7 +29,7 @@ static_assert(std::is_nothrow_move_constructible_v<SocketSource>);
 static_assert(std::is_nothrow_move_assignable_v<SocketSource>);
 
 namespace {
-enum class Failure { none, socket, interface, timestamps, bind, membership, poll, receive };
+enum class Failure { none, socket, interface, timestamps, bind, getsockname, membership, poll, receive };
 constexpr int kStopFd = 9999;
 struct ControlMessage {
     int level;
@@ -43,6 +45,7 @@ struct FakeSocket {
     bool timestamps_enabled = false;
     bool timestamps_enabled_at_bind = false;
     sockaddr_ll bound_address{};
+    unsigned short hatype = ARPHRD_ETHER;
     int received_fd = -1;
     std::size_t receive_capacity = 0;
     int receive_flags = 0;
@@ -128,6 +131,21 @@ extern "C" int __wrap_bind(int, const sockaddr* address, socklen_t size) {
                 std::min<std::size_t>(size, sizeof(fake.bound_address)));
     return fake.failure == Failure::bind ? fail() : 0;
 }
+extern "C" int __wrap_getsockname(int, sockaddr* address, socklen_t* size) {
+    if (fake.failure == Failure::getsockname) { return fail(); }
+    sockaddr_ll result{};
+    result.sll_family = AF_PACKET;
+    result.sll_protocol = htons(ETH_P_ALL);
+    result.sll_ifindex = 1;
+    result.sll_hatype = fake.hatype;
+    if (address != nullptr && size != nullptr) {
+        const auto copy_size = std::min<std::size_t>(*size, sizeof(result));
+        std::memcpy(address, &result, copy_size);
+        *size = sizeof(result);
+    }
+    return 0;
+}
+
 extern "C" int __wrap_setsockopt(int, int level, int name, const void* value, socklen_t size) {
     if (level == SOL_SOCKET && name == SO_TIMESTAMPNS) {
         if (fake.failure == Failure::timestamps) { return fail(); }
@@ -294,7 +312,7 @@ TEST_CASE_METHOD(SocketFixture, "Closed and moved-from SocketSources can be assi
 
 TEST_CASE_METHOD(SocketFixture, "SocketSource setup errors release resources and preserve errno", "[socket]") {
     for (const auto failure : {Failure::socket, Failure::interface, Failure::timestamps,
-                               Failure::bind, Failure::membership}) {
+                              Failure::bind, Failure::getsockname, Failure::membership}) {
         fake = FakeSocket{};
         fake.failure = failure;
         SocketSource source("eth0");
@@ -494,4 +512,32 @@ TEST_CASE_METHOD(SocketFixture, "Empty packet datagrams are frames rather than E
     frame.data = {1, 2};
     REQUIRE(source.receive(frame));
     CHECK(frame.data.empty());
+}
+TEST_CASE_METHOD(SocketFixture, "SocketSource accepts only Ethernet and loopback interfaces", "[socket]") {
+    SECTION("Ethernet interface is accepted") {
+        fake.hatype = ARPHRD_ETHER;
+        SocketSource source("eth0");
+        REQUIRE_NOTHROW(source.open());
+        CHECK(fake.closed.empty());
+    }
+    SECTION("Loopback interface is accepted") {
+        fake.hatype = ARPHRD_LOOPBACK;
+        SocketSource source("lo");
+        REQUIRE_NOTHROW(source.open());
+        CHECK(fake.closed.empty());
+    }
+    SECTION("Non-Ethernet interface is rejected and closes socket") {
+        fake.hatype = ARPHRD_NONE;
+        SocketSource source("tun0");
+        try {
+            source.open();
+            FAIL("open should throw");
+        } catch (const std::runtime_error& error) {
+            CHECK(std::string(error.what()) == "tun0: not an Ethernet interface");
+        }
+        CHECK(fake.closed == std::vector<int>{10000});
+
+        fake.hatype = ARPHRD_ETHER;
+        REQUIRE_NOTHROW(source.open());
+    }
 }

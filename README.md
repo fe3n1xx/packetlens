@@ -224,3 +224,5 @@ the `fuzz-failures` artifact of that run. The file name starts with `decoder-` o
   the tag are not decoded.
 - Checksum validation and IP fragment reassembly are not supported.
 - PCAPNG is not supported; captured PCAP frames are limited to 65,536 bytes.
+- Only Ethernet and loopback interfaces are supported; interfaces without Ethernet headers (such as TUN devices) are rejected.
+
