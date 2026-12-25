@@ -29,7 +29,7 @@ static_assert(std::is_nothrow_move_constructible_v<SocketSource>);
 static_assert(std::is_nothrow_move_assignable_v<SocketSource>);
 
 namespace {
-enum class Failure { none, socket, interface, timestamps, bind, getsockname, membership, poll, receive };
+enum class Failure { none, socket, interface, timestamps, auxdata, bind, getsockname, membership, poll, receive };
 constexpr int kStopFd = 9999;
 struct ControlMessage {
     int level;
@@ -44,6 +44,8 @@ struct FakeSocket {
     int socket_protocol = -1;
     bool timestamps_enabled = false;
     bool timestamps_enabled_at_bind = false;
+    bool auxdata_enabled = false;
+    bool auxdata_enabled_at_bind = false;
     sockaddr_ll bound_address{};
     unsigned short hatype = ARPHRD_ETHER;
     int received_fd = -1;
@@ -80,6 +82,17 @@ ControlMessage time_message(int level = SOL_SOCKET, int type = SCM_TIMESTAMPNS) 
     std::memcpy(message.data.data(), &kKernelTime, sizeof(kKernelTime));
     return message;
 }
+
+ControlMessage auxdata_message(std::uint32_t status, std::uint16_t tci, std::uint16_t tpid = ETH_P_8021Q) {
+    tpacket_auxdata aux{};
+    aux.tp_status = status;
+    aux.tp_vlan_tci = tci;
+    aux.tp_vlan_tpid = tpid;
+    ControlMessage message{SOL_PACKET, PACKET_AUXDATA, std::vector<std::uint8_t>(sizeof(aux))};
+    std::memcpy(message.data.data(), &aux, sizeof(aux));
+    return message;
+}
+
 
 // Like the kernel, cut a message that does not fit and store the shorter length in its header.
 void store_control_messages(msghdr& message) {

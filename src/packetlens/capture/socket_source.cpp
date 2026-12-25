@@ -13,13 +13,51 @@
 #include <poll.h>
 #include <sys/uio.h>
 #include <net/if_arp.h>
+#include <optional>
+#include <linux/if_packet.h>  
+#include <net/ethernet.h> 
 
 using packetlens::SocketSource;
 
 namespace {
-    // Larger than one timestamp, so that a message in front of it does not push it out.
-    constexpr std::size_t CONTROL_BUFFER_SIZE = 128;
-    static_assert(CONTROL_BUFFER_SIZE >= CMSG_SPACE(sizeof(timespec)));
+    // Larger than one timestamp and one auxdata header so neither pushes the other out.
+    constexpr std::size_t CONTROL_BUFFER_SIZE = 256;
+    static_assert(CONTROL_BUFFER_SIZE >= CMSG_SPACE(sizeof(timespec)) + CMSG_SPACE(sizeof(tpacket_auxdata)));
+
+    constexpr std::size_t ETHERNET_ADDRESSES_LENGTH = 12;
+    constexpr std::size_t VLAN_TAG_LENGTH = 4;
+
+    /// Returns the stripped 4-byte 802.1Q/802.1ad tag from PACKET_AUXDATA, if present.
+    std::optional<std::array<std::uint8_t, VLAN_TAG_LENGTH>> vlan_tag(msghdr& message) {
+        for (cmsghdr* control = CMSG_FIRSTHDR(&message);
+            control != nullptr;
+            control = CMSG_NXTHDR(&message, control)) {
+            if (control->cmsg_level == SOL_PACKET
+                && control->cmsg_type == PACKET_AUXDATA
+                && control->cmsg_len >= CMSG_LEN(offsetof(tpacket_auxdata, tp_vlan_tpid))) {
+                tpacket_auxdata aux{};
+                const auto payload_len = std::min<std::size_t>(
+                    control->cmsg_len - CMSG_LEN(0), sizeof(aux));
+                std::memcpy(&aux, CMSG_DATA(control), payload_len);
+                if ((aux.tp_status & TP_STATUS_VLAN_VALID) == 0) {
+                    return std::nullopt;
+                }
+                const std::uint16_t tpid =
+                    ((aux.tp_status & TP_STATUS_VLAN_TPID_VALID) != 0 && aux.tp_vlan_tpid != 0)
+                        ? aux.tp_vlan_tpid
+                        : static_cast<std::uint16_t>(ETH_P_8021Q);
+                const std::uint16_t tci = aux.tp_vlan_tci;
+                return std::array<std::uint8_t, VLAN_TAG_LENGTH>{
+                    static_cast<std::uint8_t>(tpid >> 8),
+                    static_cast<std::uint8_t>(tpid & 0xff),
+                    static_cast<std::uint8_t>(tci >> 8),
+                    static_cast<std::uint8_t>(tci & 0xff),
+                };
+            }
+        }
+        return std::nullopt;
+    }
+
 
     /// Returns the arrival time stored by the kernel, or the current time if there is none.
     std::chrono::system_clock::time_point arrival_time(msghdr& message) {
@@ -106,6 +144,16 @@ void SocketSource::open() {
             "setsockopt TIMESTAMPNS"
         );
     }
+
+    if (setsockopt(fd_, SOL_PACKET, PACKET_AUXDATA, &enabled, sizeof(enabled)) < 0) {
+    const int error = errno;
+    close();
+    throw std::system_error(
+        error,
+        std::system_category(),
+        "setsockopt AUXDATA"
+    );
+}
 
     sockaddr_ll address{};
     address.sll_family = AF_PACKET;
@@ -213,6 +261,17 @@ bool SocketSource::receive(RawFrame& frame) {
     const auto captured_length = std::min(original_length, buffer_.size());
     frame.data.assign(buffer_.data(), buffer_.data() + captured_length);
     frame.original_length = original_length;
+
+    if (const auto tag = vlan_tag(message);
+        tag.has_value() && frame.data.size() >= ETHERNET_ADDRESSES_LENGTH) {
+        frame.data.insert(
+            frame.data.begin() + static_cast<std::ptrdiff_t>(ETHERNET_ADDRESSES_LENGTH),
+            tag->begin(),
+            tag->end()
+        );
+        frame.original_length += tag->size();
+    }
+
     frame.timestamp = arrival_time(message);
     return true;
 }
