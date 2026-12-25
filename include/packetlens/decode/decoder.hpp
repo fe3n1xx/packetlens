@@ -6,12 +6,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace packetlens {
     /// Ethernet II header consists of destination MAC, source MAC and EtherType.
     constexpr std::size_t kEthernetHeaderSize = 14;
     constexpr std::size_t kEthernetAddressSize = 6;
+
+    /// A VLAN tag holds its value and the EtherType of the content. Its own type is
+    /// the EtherType before it.
+    constexpr std::size_t kVlanTagSize = 4;
+    constexpr std::size_t kMaximumVlanTags = 2;
 
     /// Minimum IPv4 header size. (defined by IHL)
     constexpr std::size_t kMinimumIpv4HeaderSize = 20;
@@ -29,6 +35,8 @@ namespace packetlens {
     constexpr std::uint16_t kEtherTypeIpv4 = 0x0800;
     constexpr std::uint16_t kEtherTypeIpv6 = 0x86DD;
     constexpr std::uint16_t kEtherTypeArp  = 0x0806;
+    constexpr std::uint16_t kEtherTypeVlan = 0x8100;
+    constexpr std::uint16_t kEtherTypeServiceVlan = 0x88A8;
 
     /// IPv4 protocol numbers.
     constexpr std::uint8_t kIpProtocolIcmp = 1;
@@ -36,8 +44,11 @@ namespace packetlens {
     constexpr std::uint8_t kIpProtocolUdp  = 17;
 
     class Decoder{
-        /// Returns false when the frame is too short to contain complete Ethernet II header.
-        bool decode_ethernet(std::span<const std::uint8_t> data, DecodedPacket& result) const;
+        /// Returns the size of the Ethernet II header with its VLAN tags. If a part of it is
+        /// missing, returns nothing and sets the status.
+        std::optional<std::size_t> decode_ethernet(std::span<const std::uint8_t> data,
+                                                   std::size_t original_size,
+                                                   DecodedPacket& result) const;
         /// original_size is the length of the IPv4 packet on the network, including bytes
         /// that were not captured.
         void decode_ipv4(std::span<const std::uint8_t> data, std::size_t original_size,
