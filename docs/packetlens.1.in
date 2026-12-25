@@ -79,6 +79,12 @@ F is FIN, S is SYN, R is RST, P is PSH, a dot is ACK and U is URG.
 Without any of them it shows
 .BR "flags [none]" .
 .PP
+A packet with a VLAN tag shows its VLAN ID after the timestamp, for example
+.BR "VLAN 5" .
+With two tags, the outer one comes first:
+.BR "VLAN 100 VLAN 5" .
+In a live capture, the kernel usually removes the tag, and the ID is not shown.
+.PP
 A mark at the end of a line means that the packet was not fully decoded:
 .TP
 .B [truncated]

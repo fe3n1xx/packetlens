@@ -9,7 +9,7 @@ header information.
 - Live packet capture from a selected network interface.
 - Classic PCAP 2.4 input with Ethernet frames.
 - Saving packets to a PCAP file.
-- Ethernet II and IPv4 header decoding.
+- Ethernet II and IPv4 header decoding, also after one or two VLAN tags.
 - TCP ports, flags, sequence numbers, options (mss, sackOK, wscale, ts), and UDP datagram lengths.
 - ICMP echo, destination unreachable and time exceeded messages.
 - Summary of a capture with the largest flows.
@@ -103,6 +103,12 @@ A TCP line shows the flags in square brackets: `F` FIN, `S` SYN, `R` RST, `P` PS
 
 ```text
 22:13:20.000000 IP 192.0.2.1.49153 > 198.51.100.2.443: TCP, flags [S.], seq 1, ack 2
+```
+
+A packet with a VLAN tag shows its VLAN ID. With two tags, the outer one comes first:
+
+```text
+22:13:20.100000 VLAN 100 VLAN 5 IP 192.0.2.1.40001 > 198.51.100.2.9000: UDP, length 17
 ```
 
 A mark at the end of a line means that the packet was not fully decoded:
@@ -220,8 +226,9 @@ the `fuzz-failures` artifact of that run. The file name starts with `decoder-` o
 - BPF filters, text output to a file, JSON output, and quiet/verbose modes are not implemented.
   Their reserved command-line options are rejected with an explicit error.
 - IPv6 and ARP are identified but their headers are not decoded.
-- Packets with VLAN tags are identified only by their EtherType. The headers after
-  the tag are not decoded.
+- At most two VLAN tags are decoded. The summary does not separate flows by VLAN.
+- In a live capture, the kernel usually removes the VLAN tag before PacketLens reads the packet.
+  The VLAN ID is then not shown, and a file saved with `--write` does not contain the tag.
 - Checksum validation and IP fragment reassembly are not supported.
 - PCAPNG is not supported; captured PCAP frames are limited to 65,536 bytes.
 - Only Ethernet and loopback interfaces are supported; interfaces without Ethernet headers (such as TUN devices) are rejected.
