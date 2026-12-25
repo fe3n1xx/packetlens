@@ -34,6 +34,13 @@ namespace {
         require(!icmp || packet.transport_protocol == TransportProtocol::ICMP,
                 "ICMP data needs the ICMP transport protocol");
 
+        if (packet.ethernet) {
+            const auto& vlan_ids = packet.ethernet->vlan_ids;
+            require(vlan_ids.size() <= kMaximumVlanTags, "a packet has at most two decoded tags");
+            require(std::ranges::all_of(vlan_ids, [](auto id) { return id <= 0x0fff; }),
+                    "a VLAN ID has 12 bits");
+        }
+
         require(!packet.ipv4 || packet.ipv4->header_length >= kMinimumIpv4HeaderSize,
                 "an IPv4 header has at least 20 bytes");
         require(!tcp || tcp->header_length >= kMinimumTcpHeaderSize,

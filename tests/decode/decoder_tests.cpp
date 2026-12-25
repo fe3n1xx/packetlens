@@ -71,6 +71,14 @@ RawFrame icmp(std::uint8_t type = 8, std::uint8_t code = 0,
     return frame;
 }
 
+// Puts a tag after the MAC addresses, in front of the tags that are already there.
+RawFrame with_tag(RawFrame frame, std::uint16_t value, std::uint16_t type = 0x8100) {
+    frame.data.insert(frame.data.begin() + 12, 4, 0);
+    write16(frame, 12, type);
+    write16(frame, 14, value);
+    return frame;
+}
+
 DecodedPacket decode(const RawFrame& frame) { return Decoder{}.decode(frame); }
 
 bool has_tcp(const DecodedPacket& packet) {
@@ -112,6 +120,7 @@ TEST_CASE("Decoder reads Ethernet addresses and classifies EtherTypes", "[decode
         CHECK(packet.ethernet->destination == (std::array<std::uint8_t, 6>{0, 1, 2, 3, 4, 5}));
         CHECK(packet.ethernet->source == (std::array<std::uint8_t, 6>{6, 7, 8, 9, 10, 11}));
         CHECK(packet.ethernet->ether_type == type);
+        CHECK(packet.ethernet->vlan_ids.empty());
         const auto expected = type == 0x0800 ? NetworkProtocol::IPv4 :
                               type == 0x86dd ? NetworkProtocol::IPv6 :
                               type == 0x0806 ? NetworkProtocol::ARP : NetworkProtocol::Unknown;
@@ -119,6 +128,92 @@ TEST_CASE("Decoder reads Ethernet addresses and classifies EtherTypes", "[decode
         CHECK_FALSE(packet.ipv4);
         CHECK(has_no_transport(packet));
     }
+}
+
+TEST_CASE("Decoder reads one VLAN tag", "[decoder][vlan]") {
+    for (const auto type : {0x8100, 0x88a8}) {
+        // The upper 4 bits do not belong to the ID.
+        for (const auto value : {0x0005, 0xf005}) {
+            CAPTURE(type, value);
+            const auto packet = decode(with_tag(tcp(), static_cast<std::uint16_t>(value),
+                                                static_cast<std::uint16_t>(type)));
+            REQUIRE(packet.ethernet);
+            CHECK(packet.ethernet->destination == (std::array<std::uint8_t, 6>{0, 1, 2, 3, 4, 5}));
+            CHECK(packet.ethernet->source == (std::array<std::uint8_t, 6>{6, 7, 8, 9, 10, 11}));
+            CHECK(packet.ethernet->vlan_ids == std::vector<std::uint16_t>{5});
+            CHECK(packet.ethernet->ether_type == 0x0800);
+            REQUIRE(packet.ipv4);
+            CHECK(packet.ipv4->source == (std::array<std::uint8_t, 4>{192, 0, 2, 1}));
+            REQUIRE(has_tcp(packet));
+            CHECK(std::get<TcpInfo>(packet.transport).source_port == 49153);
+            CHECK(packet.status == DecodeStatus::Complete);
+        }
+    }
+}
+
+TEST_CASE("Decoder reads two VLAN tags, the outer one first", "[decoder][vlan]") {
+    const auto packet = decode(with_tag(with_tag(udp(), 5), 100, 0x88a8));
+    REQUIRE(packet.ethernet);
+    CHECK(packet.ethernet->vlan_ids == (std::vector<std::uint16_t>{100, 5}));
+    CHECK(packet.ethernet->ether_type == 0x0800);
+    REQUIRE(has_udp(packet));
+    CHECK(std::get<UdpInfo>(packet.transport).source_port == 5353);
+    CHECK(packet.status == DecodeStatus::Complete);
+}
+
+TEST_CASE("Decoder stops at a third VLAN tag", "[decoder][vlan]") {
+    const auto packet = decode(with_tag(with_tag(with_tag(udp(), 5), 100), 200));
+    REQUIRE(packet.ethernet);
+    CHECK(packet.ethernet->vlan_ids == (std::vector<std::uint16_t>{200, 100}));
+    CHECK(packet.ethernet->ether_type == 0x8100);
+    CHECK(packet.network_protocol == NetworkProtocol::Unknown);
+    CHECK_FALSE(packet.ipv4);
+    CHECK(packet.status == DecodeStatus::Unsupported);
+}
+
+TEST_CASE("Decoder classifies the EtherType after a VLAN tag", "[decoder][vlan]") {
+    for (const auto type : {0x86dd, 0x0806, 0x88b5}) {
+        CAPTURE(type);
+        const auto packet = decode(with_tag(ethernet(static_cast<std::uint16_t>(type)), 5));
+        REQUIRE(packet.ethernet);
+        CHECK(packet.ethernet->vlan_ids == std::vector<std::uint16_t>{5});
+        CHECK(packet.ethernet->ether_type == type);
+        CHECK(packet.network_protocol == (type == 0x86dd ? NetworkProtocol::IPv6 :
+                                          type == 0x0806 ? NetworkProtocol::ARP :
+                                                           NetworkProtocol::Unknown));
+        CHECK(packet.status == DecodeStatus::Unsupported);
+    }
+}
+
+TEST_CASE("Decoder keeps the complete VLAN tags at every cut position", "[decoder][vlan][truncated]") {
+    const auto complete = with_tag(with_tag(udp(), 5), 100, 0x88a8);
+    // The two tags end at byte 22.
+    for (std::size_t length = 14; length < 22; ++length) {
+        for (const bool shortened : {true, false}) {
+            CAPTURE(length, shortened);
+            auto frame = complete;
+            frame.data.resize(length);
+            frame.original_length = shortened ? complete.data.size() : length;
+            const auto packet = decode(frame);
+            REQUIRE(packet.ethernet);
+            CHECK(packet.ethernet->source == (std::array<std::uint8_t, 6>{6, 7, 8, 9, 10, 11}));
+            CHECK(packet.ethernet->vlan_ids == (length < 18 ? std::vector<std::uint16_t>{}
+                                                            : std::vector<std::uint16_t>{100}));
+            CHECK(packet.ethernet->ether_type == (length < 18 ? 0x88a8 : 0x8100));
+            CHECK(packet.network_protocol == NetworkProtocol::Unknown);
+            CHECK_FALSE(packet.ipv4);
+            CHECK(packet.status == (shortened ? DecodeStatus::Truncated : DecodeStatus::Malformed));
+        }
+    }
+}
+
+TEST_CASE("VLAN tags do not count as bytes of the IPv4 packet", "[decoder][vlan][status]") {
+    auto frame = with_tag(with_tag(udp(), 5), 100);
+    // One byte more than the packet had on the network, so it is not a shortened capture.
+    write16(frame, 24, 33);
+    const auto packet = decode(frame);
+    CHECK_FALSE(packet.ipv4);
+    CHECK(packet.status == DecodeStatus::Malformed);
 }
 
 TEST_CASE("Decoder reads IPv4 and TCP fields in network byte order", "[decoder][ipv4][tcp]") {
