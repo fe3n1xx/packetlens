@@ -140,6 +140,7 @@ extern "C" unsigned int __wrap_if_nametoindex(const char* name) {
 }
 extern "C" int __wrap_bind(int, const sockaddr* address, socklen_t size) {
     fake.timestamps_enabled_at_bind = fake.timestamps_enabled;
+    fake.auxdata_enabled_at_bind = fake.auxdata_enabled;
     std::memcpy(&fake.bound_address, address,
                 std::min<std::size_t>(size, sizeof(fake.bound_address)));
     return fake.failure == Failure::bind ? fail() : 0;
@@ -165,6 +166,13 @@ extern "C" int __wrap_setsockopt(int, int level, int name, const void* value, so
         int enabled = 0;
         if (size == sizeof(enabled)) { std::memcpy(&enabled, value, sizeof(enabled)); }
         fake.timestamps_enabled = enabled != 0;
+        return 0;
+    }
+    if (level == SOL_PACKET && name == PACKET_AUXDATA) {
+        if (fake.failure == Failure::auxdata) { return fail(); }
+        int enabled = 0;
+        if (size == sizeof(enabled)) { std::memcpy(&enabled, value, sizeof(enabled)); }
+        fake.auxdata_enabled = enabled != 0;
         return 0;
     }
     return fake.failure == Failure::membership ? fail() : 0;
@@ -325,7 +333,8 @@ TEST_CASE_METHOD(SocketFixture, "Closed and moved-from SocketSources can be assi
 
 TEST_CASE_METHOD(SocketFixture, "SocketSource setup errors release resources and preserve errno", "[socket]") {
     for (const auto failure : {Failure::socket, Failure::interface, Failure::timestamps,
-                              Failure::bind, Failure::getsockname, Failure::membership}) {
+                            Failure::auxdata, Failure::bind, Failure::getsockname,
+                            Failure::membership}) {
         fake = FakeSocket{};
         fake.failure = failure;
         SocketSource source("eth0");
@@ -552,5 +561,89 @@ TEST_CASE_METHOD(SocketFixture, "SocketSource accepts only Ethernet and loopback
 
         fake.hatype = ARPHRD_ETHER;
         REQUIRE_NOTHROW(source.open());
+    }
+}
+
+TEST_CASE_METHOD(SocketFixture, "SocketSource restores stripped VLAN tags from PACKET_AUXDATA", "[socket][vlan]") {
+    SocketSource source("eth0");
+    source.open();
+    CHECK(fake.auxdata_enabled_at_bind);
+
+    // 14-byte IPv4 Ethernet frame: dst(6) + src(6) + EtherType 0x0800(2)
+    const std::vector<std::uint8_t> base_frame{
+        0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+        0x08, 0x00
+    };
+
+    SECTION("inserts 802.1Q tag after MAC addresses when TP_STATUS_VLAN_VALID is set") {
+        fake.payload = base_frame;
+        fake.control = {auxdata_message(TP_STATUS_VLAN_VALID, 0x2064)};
+        RawFrame frame;
+        REQUIRE(source.receive(frame));
+        const std::vector<std::uint8_t> expected{
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+            0x81, 0x00, 0x20, 0x64,
+            0x08, 0x00
+        };
+        CHECK(frame.data == expected);
+        CHECK(frame.original_length == 18);
+    }
+
+    SECTION("uses custom TPID when TP_STATUS_VLAN_TPID_VALID is set") {
+        fake.payload = base_frame;
+        fake.control = {auxdata_message(TP_STATUS_VLAN_VALID | TP_STATUS_VLAN_TPID_VALID, 0x000a, 0x88a8)};
+        RawFrame frame;
+        REQUIRE(source.receive(frame));
+        CHECK(frame.data[12] == 0x88);
+        CHECK(frame.data[13] == 0xa8);
+        CHECK(frame.data[14] == 0x00);
+        CHECK(frame.data[15] == 0x0a);
+        CHECK(frame.original_length == 18);
+    }
+
+    SECTION("caps captured data at buffer size when tag pushes a full frame over 65536 bytes") {
+        fake.payload.assign(65536, 0xa5);
+        std::copy(base_frame.begin(), base_frame.end(), fake.payload.begin());
+        fake.control = {auxdata_message(TP_STATUS_VLAN_VALID, 0x0064)};
+        RawFrame frame;
+        REQUIRE(source.receive(frame));
+        CHECK(frame.data.size() == 65536);
+        CHECK(frame.data[12] == 0x81);
+        CHECK(frame.data[13] == 0x00);
+        CHECK(frame.data[14] == 0x00);
+        CHECK(frame.data[15] == 0x64);
+        CHECK(frame.data[16] == 0x08);
+        CHECK(frame.data[17] == 0x00);
+        CHECK(frame.original_length == 65540);
+    }
+
+    SECTION("ignores auxdata without TP_STATUS_VLAN_VALID") {
+        fake.payload = base_frame;
+        fake.control = {auxdata_message(0, 0x0064)};
+        RawFrame frame;
+        REQUIRE(source.receive(frame));
+        CHECK(frame.data == base_frame);
+        CHECK(frame.original_length == 14);
+    }
+
+    SECTION("does not insert tag into frames shorter than 12 bytes") {
+        fake.payload = std::vector<std::uint8_t>(11, 0x42);
+        fake.control = {auxdata_message(TP_STATUS_VLAN_VALID, 0x0064)};
+        RawFrame frame;
+        REQUIRE(source.receive(frame));
+        CHECK(frame.data == std::vector<std::uint8_t>(11, 0x42));
+        CHECK(frame.original_length == 11);
+    }
+
+    SECTION("preserves both kernel timestamp and VLAN tag together") {
+        fake.payload = base_frame;
+        fake.control = {time_message(), auxdata_message(TP_STATUS_VLAN_VALID, 0x0007)};
+        RawFrame frame;
+        REQUIRE(source.receive(frame));
+        CHECK(frame.timestamp.time_since_epoch() == kKernelTimeSinceEpoch);
+        CHECK(frame.data.size() == 18);
+        CHECK(frame.original_length == 18);
     }
 }

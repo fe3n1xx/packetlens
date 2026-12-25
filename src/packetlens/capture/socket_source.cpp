@@ -14,8 +14,6 @@
 #include <sys/uio.h>
 #include <net/if_arp.h>
 #include <optional>
-#include <linux/if_packet.h>  
-#include <net/ethernet.h> 
 
 using packetlens::SocketSource;
 
@@ -146,14 +144,14 @@ void SocketSource::open() {
     }
 
     if (setsockopt(fd_, SOL_PACKET, PACKET_AUXDATA, &enabled, sizeof(enabled)) < 0) {
-    const int error = errno;
-    close();
-    throw std::system_error(
-        error,
-        std::system_category(),
-        "setsockopt AUXDATA"
-    );
-}
+        const int error = errno;
+        close();
+        throw std::system_error(
+            error,
+            std::system_category(),
+            "setsockopt AUXDATA"
+        );
+    }
 
     sockaddr_ll address{};
     address.sll_family = AF_PACKET;
@@ -269,6 +267,9 @@ bool SocketSource::receive(RawFrame& frame) {
             tag->begin(),
             tag->end()
         );
+        if (frame.data.size() > buffer_.size()) {
+            frame.data.resize(buffer_.size());
+        }
         frame.original_length += tag->size();
     }
 
