@@ -224,6 +224,47 @@ TEST_CASE("Formatter optionally shows Ethernet addresses after the timestamp", "
     }
 }
 
+TEST_CASE("Formatter prints VLAN IDs before the network protocol", "[formatter][vlan]") {
+    RawFrame frame;
+    frame.timestamp = std::chrono::system_clock::time_point{};
+    frame.data.resize(46);
+    DecodedPacket packet;
+    packet.ethernet = EthernetInfo{};
+    packet.ethernet->source = {2, 0, 0, 0, 0, 1};
+    packet.ethernet->destination = {2, 0, 0, 0, 0, 2};
+    packet.ethernet->vlan_ids = {5};
+
+    SECTION("IPv4") {
+        packet.ipv4 = IPv4Info{};
+        packet.ipv4->source = {192, 0, 2, 1};
+        packet.ipv4->destination = {198, 51, 100, 2};
+        packet.transport = UdpInfo{40000, 9000, 25};
+        const std::string udp = "IP 192.0.2.1.40000 > 198.51.100.2.9000: UDP, length 17";
+        CHECK(TextFormatter::format(frame, packet) == "00:00:00.000000 VLAN 5 " + udp);
+
+        packet.ethernet->vlan_ids = {100, 5};
+        CHECK(TextFormatter::format(frame, packet) == "00:00:00.000000 VLAN 100 VLAN 5 " + udp);
+        CHECK(TextFormatter::format(frame, packet, FormatOptions{true}) ==
+              "00:00:00.000000 02:00:00:00:00:01 > 02:00:00:00:00:02 VLAN 100 VLAN 5 " + udp);
+    }
+    SECTION("ARP") {
+        packet.network_protocol = NetworkProtocol::ARP;
+        CHECK(TextFormatter::format(frame, packet) ==
+              "00:00:00.000000 VLAN 5 ARP, captured 46 bytes");
+    }
+    SECTION("IPv6") {
+        packet.network_protocol = NetworkProtocol::IPv6;
+        CHECK(TextFormatter::format(frame, packet) ==
+              "00:00:00.000000 VLAN 5 IPv6, captured 46 bytes");
+    }
+    SECTION("second tag cut by the capture") {
+        packet.ethernet->ether_type = 0x8100;
+        packet.status = DecodeStatus::Truncated;
+        CHECK(TextFormatter::format(frame, packet) ==
+              "00:00:00.000000 VLAN 5 Ethernet, ethertype 0x8100, captured 46 bytes [truncated]");
+    }
+}
+
 TEST_CASE("Formatter prints known TCP options in header order", "[formatter]") {
     RawFrame frame;
     frame.timestamp = std::chrono::system_clock::time_point{};

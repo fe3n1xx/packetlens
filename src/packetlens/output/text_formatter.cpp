@@ -126,6 +126,9 @@ namespace {
                                   format_mac(packet.ethernet->source),
                                   format_mac(packet.ethernet->destination));
         }
+        for (const auto vlan_id : packet.ethernet->vlan_ids) {
+            prefix += fmt::format(" VLAN {}", vlan_id);
+        }
 
         if (packet.ipv4) {
             const auto& ip = *packet.ipv4;
