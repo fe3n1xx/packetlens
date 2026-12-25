@@ -36,7 +36,10 @@ namespace packetlens {
     public:
         std::array<std::uint8_t, 6> destination;
         std::array<std::uint8_t, 6> source;
+        /// The type after the last decoded VLAN tag.
         std::uint16_t ether_type;
+        /// VLAN IDs, outer tag first. Empty for a packet without a tag.
+        std::vector<std::uint16_t> vlan_ids{};
     };
 
     class IPv4Info{

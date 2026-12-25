@@ -2,6 +2,7 @@
 #include <packetlens/detail/byte_utils.hpp>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -12,6 +13,10 @@ namespace {
     // the capture was shortened. Otherwise the packet itself is broken.
     DecodeStatus missing_bytes(std::size_t needed, std::size_t original_size) {
         return needed <= original_size ? DecodeStatus::Truncated : DecodeStatus::Malformed;
+    }
+
+    bool is_vlan_tag(std::uint16_t ether_type) {
+        return ether_type == kEtherTypeVlan || ether_type == kEtherTypeServiceVlan;
     }
 
     constexpr std::uint8_t kTcpOptionEnd = 0;
@@ -93,9 +98,12 @@ namespace {
     }
 }
 
-bool Decoder::decode_ethernet(std::span<const std::uint8_t> data, DecodedPacket& result) const {
+std::optional<std::size_t> Decoder::decode_ethernet(std::span<const std::uint8_t> data,
+                                                    std::size_t original_size,
+                                                    DecodedPacket& result) const {
     if (data.size() < kEthernetHeaderSize) {
-        return false;
+        result.status = missing_bytes(kEthernetHeaderSize, original_size);
+        return std::nullopt;
     }
 
     EthernetInfo ethernet{};
@@ -105,7 +113,21 @@ bool Decoder::decode_ethernet(std::span<const std::uint8_t> data, DecodedPacket&
     }
 
     ethernet.ether_type = read_u16_be(data, 12);
-    result.ethernet = ethernet;
+
+    std::size_t header_size = kEthernetHeaderSize;
+    while (is_vlan_tag(ethernet.ether_type) && ethernet.vlan_ids.size() < kMaximumVlanTags) {
+        const std::size_t next_size = header_size + kVlanTagSize;
+        if (data.size() < next_size) {
+            // Keep the addresses and the complete tags.
+            result.ethernet = std::move(ethernet);
+            result.status = missing_bytes(next_size, original_size);
+            return std::nullopt;
+        }
+        // The upper 4 bits are the priority and the drop eligible bit.
+        ethernet.vlan_ids.push_back(read_u16_be(data, header_size) & 0x0fff);
+        ethernet.ether_type = read_u16_be(data, header_size + 2);
+        header_size = next_size;
+    }
 
     switch (ethernet.ether_type) {
         case kEtherTypeIpv4:
@@ -122,7 +144,8 @@ bool Decoder::decode_ethernet(std::span<const std::uint8_t> data, DecodedPacket&
             break;
     }
 
-    return true;
+    result.ethernet = std::move(ethernet);
+    return header_size;
 }
 
 void Decoder::decode_ipv4(std::span<const std::uint8_t> data, std::size_t original_size,
@@ -304,15 +327,14 @@ DecodedPacket Decoder::decode(const RawFrame& frame) const {
     // Frames built without a known original length count as complete.
     const std::size_t original_size = std::max(frame.original_length, data.size());
 
-    if (!decode_ethernet(data, result)) {
-        result.status = missing_bytes(kEthernetHeaderSize, original_size);
+    const auto header_size = decode_ethernet(data, original_size, result);
+    if (!header_size) {
         return result;
     }
 
     switch (result.network_protocol) {
         case NetworkProtocol::IPv4:
-            decode_ipv4(data.subspan(kEthernetHeaderSize),
-                        original_size - kEthernetHeaderSize, result);
+            decode_ipv4(data.subspan(*header_size), original_size - *header_size, result);
             break;
         case NetworkProtocol::IPv6:
         case NetworkProtocol::ARP:

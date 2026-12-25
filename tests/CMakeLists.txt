@@ -69,6 +69,26 @@ add_test(NAME cli.read_shortened_pcap
         -DEXPECTED_STDERR=^$
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
 )
+# UDP with one tag, UDP with two tags, and TCP with one tag.
+add_test(NAME cli.read_vlan_pcap
+    COMMAND ${CMAKE_COMMAND}
+        -DPROGRAM=$<TARGET_FILE:packetlens>
+        -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vlan.pcap
+        -DEXPECTED_EXIT=0
+        -DEXPECTED_STDOUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vlan.expected.txt
+        -DEXPECTED_STDERR=^$
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
+)
+add_test(NAME cli.read_vlan_pcap_summary
+    COMMAND ${CMAKE_COMMAND}
+        -DPROGRAM=$<TARGET_FILE:packetlens>
+        -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vlan.pcap
+        -DEXTRA_ARGUMENTS=--summary
+        -DEXPECTED_EXIT=0
+        -DEXPECTED_STDOUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vlan_summary.expected.txt
+        -DEXPECTED_STDERR=^$
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake
+)
 add_test(NAME cli.read_missing_file
     COMMAND ${CMAKE_COMMAND}
         -DPROGRAM=$<TARGET_FILE:packetlens>
